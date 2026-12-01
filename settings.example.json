@@ -13,6 +13,8 @@
       "Bash(wc)",
       "Bash(wc *)",
       "Bash(git fetch *)",
+      "Bash(git status)",
+      "Bash(git status *)",
       "Bash(git diff *)",
       "Bash(git show *)",
       "Bash(git log *)",

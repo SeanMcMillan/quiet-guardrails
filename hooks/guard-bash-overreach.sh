@@ -728,19 +728,22 @@ if printf '%s' "$rgstripped" | grep -Eq '/\([a-zA-Z0-9_.-]+\)|/\[[a-zA-Z0-9_.]+\
   exit 2
 fi
 
-# Rule 12 — reading repo content through `gh api` (or `gh pr diff`) instead of the
-# local checkout. `gh pr diff`, `gh api …/commits/<sha>`, `…/compare/a...b`, and
-# `…/contents/<path>` all fetch over the API and prompt (gh api can't be safely
-# allowlisted — any path takes a trailing -X/-f that writes). It's all in the local
-# checkout: diffs/commits via plain git, a file's content via the Read tool. Assumes
-# the repo is checked out locally; one `git fetch` covers a missing ref. The `gh api`
-# branch matches $dequoted (NOT $scan) so a QUOTED URL — `gh api "repos/.../commits/<sha>"`,
-# the usual spelling for a path with a `?query` — is caught too; $scan would delete the
-# quoted span and miss it, redirecting the unquoted form but letting the quoted one reach
-# the read-allow below (Rule 13) and be auto-approved over the API, which this prevents.
+# Rule 12 — reading a DIFF or COMMIT through `gh api` / `gh pr diff` instead of the local
+# checkout. `gh pr diff`, `gh api …/commits/<sha>`, `…/compare/a...b`, `…/pulls/<n>/files`
+# all fetch over the API; the same thing is in your local checkout, faster and offline, via
+# plain git — redirect those. The redirect ASSUMES the repo is one you have locally, which
+# holds for your own branches/PRs (the common case); one `git fetch` covers a missing ref.
+# File CONTENTS reads (`…/contents/<path>`) are deliberately NOT caught: a dependency's
+# upstream repo often isn't checked out, so the Read tool / local git can't reach its
+# CONTRIBUTING / LICENSE / source file — reading it over the API is legitimate and has no
+# local equivalent, so it flows to Rule 13's gh-api read-allow instead. (A commit/compare of
+# a repo you don't have locally still mis-redirects here — rarer than reading a file; fix on
+# recurrence.) The `gh api` branch matches $dequoted (NOT $scan) so a QUOTED URL —
+# `gh api "repos/.../commits/<sha>"` — is caught too; $scan would delete the quoted span and
+# let the quoted form reach Rule 13's allow and be auto-approved over the API.
 if printf '%s' "$scan" | grep -Eq '(^|[^[:alnum:]_])gh[[:space:]]+pr[[:space:]]+diff([[:space:]]|$)' \
-   || printf '%s' "$dequoted" | grep -Eq '(^|[^[:alnum:]_])gh[[:space:]]+api[[:space:]][^;|&]*(commits/|compare/|contents/|pulls/[^;|&]*files)'; then
-  echo "Overreach: reading repo content through gh (gh pr diff, or gh api …/commits|compare|contents|pulls/<n>/files). Those hit the API and prompt; it's all in your local checkout. For a diff or commit, use plain git — 'git show <sha>', 'git log <a>..<b>', 'git diff <a>...<b>' (read-only, whitelist-passing; 'git fetch' first if the ref is missing). For a PR's changed files, fetch and diff locally — 'git fetch origin pull/<n>/head' then 'git diff <base>...FETCH_HEAD -- <paths>' (a sibling repo: 'git -C <path> …', now allowlisted). For a file's content, Read it from the checkout, or 'git show <ref>:<path>' for a specific ref." >&2
+   || printf '%s' "$dequoted" | grep -Eq '(^|[^[:alnum:]_])gh[[:space:]]+api[[:space:]][^;|&]*(commits/|compare/|pulls/[^;|&]*files)'; then
+  echo "Overreach: reading a diff or commit through gh (gh pr diff, or gh api …/commits|compare|pulls/<n>/files) for a repo you have checked out locally. Those hit the API; it's all in your local checkout, faster. For a diff or commit, use plain git — 'git show <sha>', 'git log <a>..<b>', 'git diff <a>...<b>' (read-only, whitelist-passing; 'git fetch' first if the ref is missing). For a PR's changed files, fetch and diff locally — 'git fetch origin pull/<n>/head' then 'git diff <base>...FETCH_HEAD -- <paths>' (a sibling repo: 'git -C <path> …', now allowlisted). Reading a FILE's contents from a repo you don't have — e.g. a dependency's policy file — is fine over gh api and not redirected here." >&2
   exit 2
 fi
 
@@ -767,8 +770,9 @@ fi
 # NOT graphql (that is Rule 13b); every segment leader is gh or jq, so a chained mutation can't
 # ride the allow; no command substitution; no output redirection; no shell variable (a `$n` PR
 # number must be inlined — CC gates `$` anyway); no write flag; no mutating method. The
-# commits/compare/contents/<n>/files reads are already redirected to local git by Rule 12 (which
-# runs first and now matches the quoted form too), so they never reach here.
+# diff-shaped commits/compare/<n>/files reads are redirected to local git by Rule 12 (which runs
+# first, quoted form included), so they never reach here; a `…/contents/<path>` file read is NOT
+# redirected (a dependency's file may have no local copy) and is allowed here.
 if printf '%s' "$dequoted" | grep -Eq '(^|[^[:alnum:]_])gh[[:space:]]+api([[:space:]]|$)' \
    && ! printf '%s' "$dequoted" | grep -Eq '(^|[[:space:]])graphql([[:space:]]|$)' \
    && ! printf '%s\n' "$leaders" | grep -qvxE 'gh|jq' \

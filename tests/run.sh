@@ -301,12 +301,16 @@ expect_gate  'git branch -D oldbranch'                   # mutating branch still
 expect_allow 'git show f491d6c --stat --date=short'      # control: plain git show, no pager flag
 
 echo "== Rules 12/13/14 — gh reads (local-git redirect; gh api/graphql read-allow; flag-order) =="
-expect_block 'gh pr diff 42'                            'reading repo content through gh'
-expect_block 'gh api repos/o/r/commits/abc123'          'reading repo content through gh'
-expect_block 'gh api "repos/o/r/commits/abc123"'        'reading repo content through gh'   # Rule 12 now matches the QUOTED form too ($dequoted)
-expect_block 'gh api repos/o/r/compare/main...feature'  'reading repo content through gh'
-expect_block 'gh api repos/o/r/contents/sections/x.yml?ref=main' 'reading repo content through gh'
-expect_block "gh api repos/o/r/pulls/486/files --paginate --jq '.[]'" 'reading repo content through gh'  # Rule 12 PR files
+expect_block 'gh pr diff 42'                            'reading a diff or commit'
+expect_block 'gh api repos/o/r/commits/abc123'          'reading a diff or commit'
+expect_block 'gh api "repos/o/r/commits/abc123"'        'reading a diff or commit'   # Rule 12 now matches the QUOTED form too ($dequoted)
+expect_block 'gh api repos/o/r/compare/main...feature'  'reading a diff or commit'
+expect_block "gh api repos/o/r/pulls/486/files --paginate --jq '.[]'" 'reading a diff or commit'  # Rule 12 PR files
+# File CONTENTS reads are NOT redirected — a dependency's upstream repo may have no local copy, so
+# the Read tool / local git can't reach the file. Flows to Rule 13's gh-api read-allow instead.
+expect_allow_json 'gh api repos/o/r/contents/sections/x.yml?ref=main'                  # own-repo file read: allowed (Read tool is nicer but not forced)
+expect_allow_json 'gh api repos/some-dep/lib/contents/CONTRIBUTING.md'                  # the incident: a dependency's AI-contribution policy, not checked out locally
+expect_allow_json 'gh api repos/some-dep/lib/contents/.github/CONTRIBUTING.md --jq .content'  # same, decoding the base64 payload with --jq
 # Rule 13 — read-only gh api REST GET is a positive ALLOW (was a redirect to gh pr view, which never
 # carried the inline diff-line comments). Quoted URL is the real incident shape (dodged the old redirect).
 expect_allow_json 'gh api repos/o/r/pulls/42/comments'                               # inline review comments (REST read)
