@@ -35,11 +35,20 @@
 #   - self-added output instrumentation (echo $?, chained echo,        -> run bare
 #     capture to a scratch/tmp file, a bare 2>&1) that turns an
 #     allowlisted command into a prompting compound
-#   - cd + git bundled in one command (trips CC's hook-safety prompt)  -> cd standalone
+#   - cd + git READ bundled in one command (trips CC's hook prompt)    -> git -C <read> (canonical,
+#                                                                          main+subagent); non-read
+#                                                                          fallback -> standalone cd (main)
 #   - find with a glob-char PATH arg ([x]/(y); trips CC)               -> ls / cd + find .
-#   - git -C <path> (defeats CC's read-only auto-approve)              -> plain git / cd
+#   - git -C MUTATE/relocate, or --git-dir=/GIT_DIR= env (shifts the   -> standalone cd / plain git
+#     subcommand past CC's read detector; a git -C <READ> is ALLOWED, see below)
 #   - a tool run raw/npx when a package.json script wraps it (jest…)   -> npm run <script>
 #   - editing a file via a shell interpreter (sed -i, node -e write…)  -> Edit/Write tool
+#
+# The positive allows (permissionDecision:allow -> auto-approve a safe shape CC would prompt on):
+#   - read-only git -C <path> <show/log/diff/status/grep, branch|tag listing>  (Rule 8f/8g/8h/8j)
+#     — the one cwd-independent cross-dir READ form, main AND subagents
+#   - read-only gh api GET, and gh api graphql with no `mutation`               (Rule 13/13b)
+#   - curl read of localhost (no exfil/mutate)                                  (Rule 10d)
 #
 # The workflow gates (permissionDecision:ask -> force a confirmation):
 #   - mutating `git branch` (force/delete/rename/copy)
@@ -53,9 +62,10 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null || t
 # Subagent detection: the PreToolUse payload carries `agent_id` ONLY inside a subagent
 # call. Subagents do NOT persist cwd across separate Bash calls (documented) — each
 # starts fresh in the primary dir — so the cd-based correctors (Rules 6, 9) that steer
-# to a standalone `cd` are wrong there and are skipped when this is set, leaving the
-# subagent its cwd-independent forms (`cd && git` in ONE call, `git -C`, etc.). The
-# mutation gates (8/8b) are NOT gated on this — they still fire in subagents.
+# to a standalone `cd` are wrong there and are skipped when this is set. A subagent's
+# cwd-independent form is `git -C <readsub>` (auto-approved by Rule 8f); Rule 6c redirects
+# its `cd && git <read>` bundle to that form. The mutation gates (8/8b) are NOT gated on
+# this — they still fire in subagents.
 is_subagent="$(printf '%s' "$input" | jq -r '.agent_id // empty' 2>/dev/null || true)"
 
 # Strip heredoc BODIES (`<<WORD … WORD`, incl. `<<'WORD'` / `<<"WORD"` / `<<-WORD`):
@@ -397,33 +407,34 @@ if [ -n "$cwd6b" ] && [ -n "$cdtgt6b" ] && [ "${cdtgt6b%/}" = "${cwd6b%/}" ] \
   exit 2
 fi
 
-# Rule 6 — cd + git in one command. Claude Code prompts on this (git in a freshly
-# cd'd directory can execute that directory's hooks). Splitting is free: `cd` into
-# a working/additional dir auto-approves, and read-only git auto-approves. Skipped in a
-# subagent — there cwd doesn't persist across calls, so `cd X && git` in ONE call is the
-# working form and splitting into separate calls would run git in the wrong dir.
-if [ -z "$is_subagent" ] && printf '%s\n' "$leaders" | grep -qx 'cd' && printf '%s\n' "$leaders" | grep -qx 'git'; then
-  echo "Overreach: 'cd' + 'git' bundled in one command — Claude Code prompts because git in a freshly cd'd directory can run that directory's hooks. Run the 'cd <dir>' as its OWN call (it auto-approves into a working/additional dir), then each 'git …' as a separate call." >&2
-  exit 2
-fi
-
-# Rule 6c — SUBAGENT `cd <dir> && git <read>`: redirect to `git -C`. Rule 6 above is carved out in a
-# subagent (its cwd doesn't persist across calls, so the standalone-cd fix would run git in the wrong
-# dir), which leaves the agent's one-call `cd <dir> && git <read>` to trip Claude Code's
-# `cd`-then-version-control untrusted-hooks prompt. The cwd-independent prompt-free form is
-# `git -C <dir> <read> …`: no cd (so no untrusted-hooks gate), and Rule 8f positively allows a
-# read-only `git -C <path> <show|log|diff|status|…>` (pathspecs stay relative to <dir>, so the
-# agent's bare filenames still resolve). Fires only for a READ subcommand right after git, so the
-# redirect target is known prompt-free; a mutating git in a cd-bundle is left to the mutation gate
-# (8/8b run earlier). Requires every leader be cd or git — a perl/sed/rm co-segment makes it skip, so
-# this read-redirect never masks a dangerous co-command (e.g. `cd … && perl -0pi … && git diff`).
-if [ -n "$is_subagent" ] \
-   && printf '%s\n' "$leaders" | grep -qx 'cd' \
+# Rule 6 — cd + git READ in one command -> `git -C`, the canonical cross-dir read form. Claude Code
+# force-prompts on `cd <dir> && <vcs>` (git in a freshly cd'd dir can run that dir's hooks). The
+# prompt-free, cwd-independent equivalent is `git -C <dir> <read> …`: no cd (no untrusted-hooks gate),
+# allowlisted by Rule 8f, pathspecs stay relative to <dir> so the agent's bare filenames still resolve,
+# and route-group chars ((shell)/[locale]) sit only in the quoted -C path — which CC does NOT flag
+# (verified 2026-12-11: a quoted route-group path prompts nowhere, pathspec OR -C arg). CONTEXT-
+# INDEPENDENT: the same form is right in the main session AND a subagent (where a standalone cd can't
+# persist, so git -C is the only cwd-independent fix). Fires only for a READ subcommand right after
+# git, and only when every leader is cd or git — a perl/sed/rm co-segment makes it skip, so it never
+# masks a dangerous co-command; a cd+git MUTATION is caught earlier by the mutation gate (8/8b).
+if printf '%s\n' "$leaders" | grep -qx 'cd' \
    && printf '%s\n' "$leaders" | grep -qx 'git' \
    && ! printf '%s\n' "$leaders" | grep -qvxE 'cd|git' \
    && printf '%s' "$dequoted" | grep -Eq '(^|[^[:alnum:]_])git[[:space:]]+(show|log|diff|status|for-each-ref|ls-tree|ls-remote|rev-list|grep)([[:space:]]|$)'; then
-  cdtgt6c="$(printf '%s' "$cmd" | sed -nE 's/^[[:space:]]*cd[[:space:]]+([^[:space:];&|]+).*/\1/p')"
-  echo "Overreach: 'cd $cdtgt6c && git …' in a subagent trips Claude Code's 'cd then version-control' untrusted-hooks prompt, and a subagent can't use the standalone-cd fix (its cwd doesn't persist across calls). Run it cwd-independently with git -C: git -C $cdtgt6c <subcommand> … (drop the 'cd $cdtgt6c &&', put -C $cdtgt6c right after git; keep the path quoted — its pathspecs stay relative to that dir, so bare filenames still work). A read-only 'git -C <path> show/log/diff/status/grep/…' is allowlisted and prompt-free." >&2
+  cdtgt6="$(printf '%s' "$cmd" | sed -nE 's/^[[:space:]]*cd[[:space:]]+([^[:space:];&|]+).*/\1/p')"
+  echo "Overreach: 'cd $cdtgt6 && git …' trips Claude Code's 'cd then version-control' untrusted-hooks prompt. Use the cwd-independent form git -C: git -C $cdtgt6 <subcommand> … (drop the 'cd $cdtgt6 &&', put -C $cdtgt6 right after git; keep the path quoted — pathspecs stay relative to that dir, so bare filenames still work, and a quoted route-group path is fine in -C). A read-only 'git -C <path> show/log/diff/status/grep/…' is allowlisted and prompt-free, in the main session and subagents alike." >&2
+  exit 2
+fi
+
+# Rule 6c — cd + git FALLBACK (MAIN only): whatever the canonical git -C rule above didn't take — a
+# NON-read git subcommand, or a bundle with another leader (perl/sed/ls/npm) where git -C isn't the
+# single fix — still trips the `cd && git` prompt. In the MAIN session the standalone-cd split is the
+# fix (cwd persists): run `cd <dir>` as its own call (auto-approves into a working/additional dir),
+# then each command separately. Skipped in a subagent (cwd doesn't persist, so a standalone cd would
+# run git in the wrong dir — a non-read cross-dir git in a subagent is left to prompt). A cd+git
+# MUTATION never reaches here: the mutation gates (8/8b) already ran.
+if [ -z "$is_subagent" ] && printf '%s\n' "$leaders" | grep -qx 'cd' && printf '%s\n' "$leaders" | grep -qx 'git'; then
+  echo "Overreach: 'cd' + 'git' bundled in one command — Claude Code prompts because git in a freshly cd'd directory can run that directory's hooks. For a READ, prefer 'git -C <dir> <subcommand>' (cwd-independent, allowlisted). Otherwise run the 'cd <dir>' as its OWN call (it auto-approves into a working/additional dir), then each command as a separate call." >&2
   exit 2
 fi
 
@@ -508,7 +519,7 @@ fi
 if [ -z "$is_subagent" ] \
    && { printf '%s' "$scan" | grep -Eq '(^|[^[:alnum:]_])git[[:space:]]+(-C|--git-dir|--work-tree)([[:space:]=]|$)' \
         || printf '%s' "$scan" | grep -Eq '(^|[^[:alnum:]_])(GIT_DIR|GIT_WORK_TREE)='; }; then
-  echo "Overreach: git pointed at another repo — via a repo-location flag ('-C <path>', '--git-dir=', '--work-tree=') or an env var ('GIT_DIR=', 'GIT_WORK_TREE='). Either shifts the subcommand token, so even a read-only git prompts. Same repo? drop it and run plain git (e.g. 'git status --short --branch'). A DIFFERENT repo? use a standalone 'cd <path>' then plain git — cd into a working/additional dir auto-approves. Not sure where you are? run 'pwd' first." >&2
+  echo "Overreach: git pointed at another repo — via a repo-location flag ('--git-dir=', '--work-tree=', or a NON-read '-C') or an env var ('GIT_DIR=', 'GIT_WORK_TREE='). Each shifts the subcommand token, so even a read-only git prompts. Same repo? drop it and run plain git (e.g. 'git status --short --branch'). A DIFFERENT repo, READ (show/log/diff/status/grep/…)? use 'git -C <path> <readsub>' — the canonical cross-dir read, allowlisted and prompt-free (rewrite '--git-dir=/p/.git … log' or 'GIT_DIR=/p/.git … log' as 'git -C /p log'). A non-read, or to work there for several commands? use a standalone 'cd <path>' then plain git (cd auto-approves). Not sure where you are? run 'pwd' first." >&2
   exit 2
 fi
 

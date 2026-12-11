@@ -98,8 +98,9 @@ expect_block 'head -20 file.txt'               'to read a file'
 expect_block 'npm run test 2>&1 | tail -20'    'capping piped output'
 expect_block 'npm run build 2>&1'              'stream-merge'
 expect_block 'ls; echo done'                   "chained 'echo'"
-expect_block 'cd myrepo && git status'         'bundled in one command'
-expect_block '(cd /x && git status)'           'bundled in one command'   # subshell-wrapped cd+git still caught
+expect_block 'cd myrepo && git status'         'git -C'   # cd + git READ -> canonical git -C (Rule 6), main and subagent alike
+expect_block '(cd /x && git status)'           'git -C'   # subshell-wrapped cd+git read still caught -> git -C
+expect_block 'cd /x && git remote -v'          'bundled in one command'   # cd + git NON-read: git -C rule skips -> main standalone-cd fallback (Rule 6c)
 expect_allow_json 'git -C /tmp/x status'                      # read git -C auto-approved (Rule 8f)
 expect_allow_json 'git -C /repo branch --list'               # read-only branch listing via git -C (Rule 8g)
 expect_allow_json 'git -C /x branch -a --list "*1403*"'      # the real incident: -a + --list + glob pattern
@@ -274,7 +275,7 @@ echo "== Rule 6b — redundant 'cd <cwd> && git' dropped =="
 expect_block 'cd /x/proj && git status --short; git log --oneline -8; ls docs; ls' 'already in' '/x/proj'  # the incident: cd to the dir you're in
 expect_block 'cd /x/proj && git status' 'already in' '/x/proj'                            # minimal redundant form
 expect_block 'cd /x/proj/ && git status' 'already in' '/x/proj'                           # trailing slash normalized
-expect_block 'cd /other/dir && git status' 'bundled in one command' '/x/proj'             # DIFFERENT dir -> not redundant, Rule 6 handles it
+expect_block 'cd /other/dir && git status' 'git -C' '/x/proj'                             # DIFFERENT dir -> not redundant; cd+git read -> git -C (Rule 6)
 expect_allow 'cd /x/proj && npm run build' '/x/proj'                                      # redundant cd but no git -> not the prompting case, left alone
 expect_allow 'git status --short' '/x/proj'                                               # control: no cd -> guard silent (CC read-classifies it)
 
