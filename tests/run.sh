@@ -369,14 +369,14 @@ expect_allow_w '/Users/me/project/src/app/[locale]/x/__tests__/probe.test.tsx'  
 expect_allow_w '/private/tmp/claude-501/x/scratchpad/notes.md'      # non-test scratch file -> allowed
 expect_allow_w '/private/tmp/claude-501/x/scratchpad/analyze.ts'    # non-test source scratch -> out of scope, allowed
 
-echo "== subagent carve-out + Rule 6c — cd/relocation in a subagent =="
-# Rule 6c: a subagent's cd+git READ bundle redirects to the cwd-independent `git -C` (prompt-free via
-# Rule 8f) — better than the old carve-out, which left `cd && git` to trip CC's untrusted-hooks prompt.
+echo "== subagent — canonical git -C (Rule 6) + carve-out for cd/relocation =="
+# Rule 6 (canonical, context-independent): a cd+git READ bundle redirects to the cwd-independent
+# `git -C` (prompt-free via Rule 8f) in a subagent too — where it's the ONLY cwd-independent fix.
 expect_block_sub 'cd /x && git status' 'git -C'                 # cd+git read in a subagent -> git -C redirect
 expect_block_sub 'cd "/Users/me/proj/src/app/[locale]/(shell)/_screens/ncp-optimizer/_components" && git diff origin/develop -- CapacityUtilizationPanel.tsx CurrentNcpPanel.tsx' 'git -C'  # the incident: reviewer subagent, deep route-group dir, file list
 expect_allow_json_sub 'git -C "/x/(shell)/_components" diff origin/develop -- A.tsx B.tsx'  # the redirected form: read-only git -C diff auto-approved (Rule 8f); quoted route-group path, bare pathspecs relative to the -C dir
-expect_block_sub 'cd "/x/(shell)" && perl -0pi -e "s/a/b/" f.test.tsx && git diff' 'shell interpreter'  # a perl -i co-segment makes 6c skip (not pure cd+git) -> the edit is still caught, not masked
-expect_gate_sub 'cd /x && git add .'                            # cd + git MUTATION: 6c is read-scoped, so the mutation gate (8b) fires, not the git -C redirect
+expect_block_sub 'cd "/x/(shell)" && perl -0pi -e "s/a/b/" f.test.tsx && git diff' 'shell interpreter'  # a perl -i co-segment makes Rule 6 skip (not pure cd+git) -> the edit is still caught, not masked
+expect_gate_sub 'cd /x && git add .'                            # cd + git MUTATION: Rule 6 is read-scoped, so the mutation gate (8b) fires, not the git -C redirect
 expect_allow_json_sub 'git -C /x status'                        # read git -C auto-approved (Rule 8f), not just carve-out
 expect_allow_sub 'git --git-dir=/x/.git --work-tree=/x status'  # Rule 9 skipped (git-dir relocation; still prompts at CC — not yet redirected to git -C)
 expect_allow_sub 'GIT_DIR=/x/.git git status'                   # Rule 9 skipped (env-var form)
