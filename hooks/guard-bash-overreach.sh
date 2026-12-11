@@ -407,6 +407,26 @@ if [ -z "$is_subagent" ] && printf '%s\n' "$leaders" | grep -qx 'cd' && printf '
   exit 2
 fi
 
+# Rule 6c — SUBAGENT `cd <dir> && git <read>`: redirect to `git -C`. Rule 6 above is carved out in a
+# subagent (its cwd doesn't persist across calls, so the standalone-cd fix would run git in the wrong
+# dir), which leaves the agent's one-call `cd <dir> && git <read>` to trip Claude Code's
+# `cd`-then-version-control untrusted-hooks prompt. The cwd-independent prompt-free form is
+# `git -C <dir> <read> …`: no cd (so no untrusted-hooks gate), and Rule 8f positively allows a
+# read-only `git -C <path> <show|log|diff|status|…>` (pathspecs stay relative to <dir>, so the
+# agent's bare filenames still resolve). Fires only for a READ subcommand right after git, so the
+# redirect target is known prompt-free; a mutating git in a cd-bundle is left to the mutation gate
+# (8/8b run earlier). Requires every leader be cd or git — a perl/sed/rm co-segment makes it skip, so
+# this read-redirect never masks a dangerous co-command (e.g. `cd … && perl -0pi … && git diff`).
+if [ -n "$is_subagent" ] \
+   && printf '%s\n' "$leaders" | grep -qx 'cd' \
+   && printf '%s\n' "$leaders" | grep -qx 'git' \
+   && ! printf '%s\n' "$leaders" | grep -qvxE 'cd|git' \
+   && printf '%s' "$dequoted" | grep -Eq '(^|[^[:alnum:]_])git[[:space:]]+(show|log|diff|status|for-each-ref|ls-tree|ls-remote|rev-list|grep)([[:space:]]|$)'; then
+  cdtgt6c="$(printf '%s' "$cmd" | sed -nE 's/^[[:space:]]*cd[[:space:]]+([^[:space:];&|]+).*/\1/p')"
+  echo "Overreach: 'cd $cdtgt6c && git …' in a subagent trips Claude Code's 'cd then version-control' untrusted-hooks prompt, and a subagent can't use the standalone-cd fix (its cwd doesn't persist across calls). Run it cwd-independently with git -C: git -C $cdtgt6c <subcommand> … (drop the 'cd $cdtgt6c &&', put -C $cdtgt6c right after git; keep the path quoted — its pathspecs stay relative to that dir, so bare filenames still work). A read-only 'git -C <path> show/log/diff/status/grep/…' is allowlisted and prompt-free." >&2
+  exit 2
+fi
+
 # Rule 7 — find with a glob character in its PATH argument. Claude Code's
 # find-glob safety prompts on [ ] ( ) * in the positional path (e.g. framework
 # dirs like '[id]' / '(group)'). Checked on the FIRST path token in the raw
